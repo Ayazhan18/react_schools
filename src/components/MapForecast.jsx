@@ -2,8 +2,10 @@ import { useState, useEffect, useRef } from 'react'
 import maplibregl from 'maplibre-gl'
 import 'maplibre-gl/dist/maplibre-gl.css'
 
-function MapForecast({ balanceData, filters, districtsData }) {
+function MapForecast({ balanceData, schoolsData, filters, districtsData }) {
   const [filteredData, setFilteredData] = useState([])
+  const [filteredSchools, setFilteredSchools] = useState([])
+  const [mode, setMode] = useState('polygons') // 'polygons' | 'schools'
   const mapContainer = useRef(null)
   const map = useRef(null)
 
@@ -18,6 +20,30 @@ function MapForecast({ balanceData, filters, districtsData }) {
 
     setFilteredData(filtered)
   }, [balanceData, filters])
+
+  useEffect(() => {
+    // Фильтр школ по тем же правилам, что и на главной карте
+    const fs = schoolsData.filter(school => {
+      const matchesDistrict = filters.district === 'Все районы' ||
+        school.properties.district === filters.district
+
+      const matchesSearch = !filters.searchSchool ||
+        (school.properties.organization_name || '')
+          .toLowerCase()
+          .includes(String(filters.searchSchool).toLowerCase())
+
+      const isGov = !school.properties.is_private
+      const isComfort = school.properties.education_type === 'комфортная школа'
+      const isPrivate = school.properties.is_private
+      const matchesCategories =
+        (filters.categories?.gov && isGov) ||
+        (filters.categories?.comfort && isComfort) ||
+        (filters.categories?.private && isPrivate)
+
+      return matchesDistrict && matchesSearch && matchesCategories
+    })
+    setFilteredSchools(fs)
+  }, [schoolsData, filters])
 
   const getStatusColor = (item) => {
     const year = filters.year
@@ -121,6 +147,11 @@ function MapForecast({ balanceData, filters, districtsData }) {
           }
         })
       }
+
+      // Добавляем слой прогноза сразу при загрузке карты
+      if (balanceData.length > 0) {
+        addForecastLayer(balanceData)
+      }
     })
 
     return () => {
@@ -129,92 +160,90 @@ function MapForecast({ balanceData, filters, districtsData }) {
         map.current = null
       }
     }
-  }, [districtsData])
+  }, [districtsData, balanceData])
 
-  useEffect(() => {
+  const addForecastLayer = (data) => {
     if (!map.current || !map.current.isStyleLoaded()) return
 
-    // Удаляем старый слой прогноза, если он существует
-    if (map.current.getLayer('forecast-circles')) {
-      map.current.removeLayer('forecast-circles')
-    }
-    if (map.current.getSource('forecast')) {
-      map.current.removeSource('forecast')
-    }
+    // Очистка предыдущих слоев
+    ;['forecast-circles','forecast-polygons','schools-forecast'].forEach(id => {
+      if (map.current.getLayer(id)) map.current.removeLayer(id)
+    })
+    ;['forecast','forecast-polygons','schools-forecast'].forEach(id => {
+      if (map.current.getSource(id)) map.current.removeSource(id)
+    })
 
-    // Добавляем новый слой прогноза
-    if (filteredData.length > 0) {
-      map.current.addSource('forecast', {
+    if (mode === 'polygons') {
+      // Полигональный слой из balance_enriched (предполагаем Polygon/MultiPolygon)
+      const asPolygons = data.filter(f => f.geometry && (f.geometry.type === 'Polygon' || f.geometry.type === 'MultiPolygon'))
+      map.current.addSource('forecast-polygons', {
+        type: 'geojson',
+        data: { type: 'FeatureCollection', features: asPolygons.map(item => ({
+          type: 'Feature',
+          geometry: item.geometry,
+          properties: {
+            ...item.properties,
+            color: getStatusColor(item),
+            statusText: getStatusText(item)
+          }
+        })) }
+      })
+      map.current.addLayer({
+        id: 'forecast-polygons',
+        type: 'fill',
+        source: 'forecast-polygons',
+        paint: {
+          'fill-color': ['get', 'color'],
+          'fill-opacity': 0.35
+        }
+      })
+    } else {
+      // Точки школ из schools_enriched
+      map.current.addSource('schools-forecast', {
         type: 'geojson',
         data: {
           type: 'FeatureCollection',
-          features: filteredData.map(item => ({
+          features: filteredSchools.map(s => ({
             type: 'Feature',
-            geometry: {
-              type: 'Point',
-              coordinates: [item.geometry.coordinates[0], item.geometry.coordinates[1]]
-            },
+            geometry: { type: 'Point', coordinates: [s.geometry.coordinates[0], s.geometry.coordinates[1]] },
             properties: {
-              ...item.properties,
-              color: getStatusColor(item),
-              radius: getStatusRadius(item),
-              statusText: getStatusText(item)
+              ...s.properties,
+              color: s.properties.is_private ? '#3B82F6' : (s.properties.education_type === 'комфортная школа' ? '#F59E0B' : '#10B981'),
+              radius: 8
             }
           }))
         }
       })
-
       map.current.addLayer({
-        id: 'forecast-circles',
+        id: 'schools-forecast',
         type: 'circle',
-        source: 'forecast',
+        source: 'schools-forecast',
         paint: {
           'circle-radius': ['get', 'radius'],
           'circle-color': ['get', 'color'],
           'circle-stroke-color': ['get', 'color'],
           'circle-stroke-width': 2,
-          'circle-opacity': 0.7
+          'circle-opacity': 0.8
         }
       })
-
-      // Добавляем обработчик клика
-      map.current.on('click', 'forecast-circles', (e) => {
-        const coordinates = e.features[0].geometry.coordinates.slice()
-        const properties = e.features[0].properties
-
-        // Создаем попап
-        const popup = new maplibregl.Popup()
-          .setLngLat(coordinates)
-          .setHTML(`
-            <div class="popup-content">
-              <h4>${properties.school_name || 'Школа'}</h4>
-              <p><strong>Статус:</strong> ${properties.statusText}</p>
-              <p><strong>Район:</strong> ${properties.district}</p>
-              <p><strong>Год:</strong> ${filters.year}</p>
-              ${properties.capacity ? `<p><strong>Вместимость:</strong> ${properties.capacity} мест</p>` : ''}
-              ${properties.students ? `<p><strong>Учеников:</strong> ${properties.students}</p>` : ''}
-            </div>
-          `)
-
-        map.current.getCanvas().style.cursor = 'pointer'
-        popup.addTo(map.current)
-      })
-
-      // Изменяем курсор при наведении
-      map.current.on('mouseenter', 'forecast-circles', () => {
-        map.current.getCanvas().style.cursor = 'pointer'
-      })
-
-      map.current.on('mouseleave', 'forecast-circles', () => {
-        map.current.getCanvas().style.cursor = ''
-      })
     }
-  }, [filteredData, filters.year])
+  }
+
+  useEffect(() => {
+    if (!map.current || !map.current.isStyleLoaded()) return
+
+    // Обновляем слой в зависимости от режима
+    addForecastLayer(filteredData)
+  }, [filteredData, filteredSchools, filters.year, mode])
 
   return (
     <div className="map-container">
       <h3>Карта прогноза загруженности ({filters.year})</h3>
       <div className="map-wrapper">
+        <div style={{ display: 'flex', gap: '8px', padding: '8px', borderBottom: '1px solid #e5e7eb', background: '#fafafa' }}>
+          <button className="nav-button" onClick={() => setMode('polygons')} style={{ backgroundColor: mode==='polygons' ? '#1d4ed8' : '#3b82f6' }}>Полигоны</button>
+          <button className="nav-button" onClick={() => setMode('schools')} style={{ backgroundColor: mode==='schools' ? '#1d4ed8' : '#3b82f6' }}>Школы</button>
+        </div>
         <div ref={mapContainer} style={{ height: '500px', width: '100%' }} />
       </div>
 

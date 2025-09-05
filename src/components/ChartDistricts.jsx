@@ -63,11 +63,19 @@ function ChartDistricts({ schoolsData, filters }) {
            <div className="chart-container">
              <h3>Статистика по районам</h3>
       <div className="chart-wrapper">
-        <ResponsiveContainer width="100%" height={300}>
-          <BarChart data={districtStats}>
+        <ResponsiveContainer width="100%" height={360}>
+          <BarChart data={districtStats} margin={{ left: 10, right: 10, bottom: 70 }}>
             <CartesianGrid strokeDasharray="3 3" />
-            <XAxis dataKey="district" />
-            <YAxis />
+            <XAxis 
+              dataKey="district" 
+              angle={-35}
+              textAnchor="end"
+              height={90}
+              tickMargin={12}
+              dy={10}
+              tick={{ fontSize: 10 }}
+            />
+            <YAxis tick={{ fontSize: 11 }} />
             <Tooltip />
             <Bar dataKey="gov" fill="#10B981" name="Гос" />
             <Bar dataKey="comfort" fill="#F59E0B" name="Комфорт" />

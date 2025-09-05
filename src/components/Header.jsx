@@ -32,6 +32,16 @@ function Header({ currentPage, onPageChange, schoolsData }) {
           ?
         </button>
         
+        {currentPage !== 'main' && (
+          <button 
+            className="nav-button home-button"
+            onClick={() => onPageChange('main')}
+            title="Главная страница"
+          >
+            Главная
+          </button>
+        )}
+        
         <button 
           className={`nav-button ${currentPage === 'forecast' ? 'active' : ''}`}
           onClick={() => onPageChange('forecast')}

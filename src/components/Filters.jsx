@@ -81,7 +81,7 @@ function Filters({ filters, onFiltersChange, currentPage, districtsData }) {
                 checked={filters.categories.gov}
                 onChange={() => handleCategoryChange('gov')}
               />
-              Гос
+              Государственные
             </label>
             <label className="checkbox-label">
               <input
@@ -89,7 +89,7 @@ function Filters({ filters, onFiltersChange, currentPage, districtsData }) {
                 checked={filters.categories.comfort}
                 onChange={() => handleCategoryChange('comfort')}
               />
-              Комфорт
+              Комфортные
             </label>
             <label className="checkbox-label">
               <input

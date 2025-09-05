@@ -10,23 +10,20 @@ function MapSchPol({ schoolsData, filters, districtsData }) {
 
   useEffect(() => {
     const filtered = schoolsData.filter(school => {
-      // Фильтр по району
-      const matchesDistrict = filters.district === 'Все районы' || 
-        school.properties.district === filters.district
+      const p = school.properties || {}
+      const district = p.district ?? p.District ?? p.district_name_ru ?? p.DISTRICT
+      const matchesDistrict = filters.district === 'Все районы' || district === filters.district
 
-      // Фильтр по поиску
-      const matchesSearch = !filters.searchSchool || 
-        school.properties.organization_name.toLowerCase().includes(filters.searchSchool.toLowerCase())
+      const search = String(filters.searchSchool || '').toLowerCase()
+      const matchesSearch = !search || String(p.organization_name || p.school_name || '').toLowerCase().includes(search)
 
-      // Фильтр по категориям
-      const isGov = !school.properties.is_private
-      const isComfort = school.properties.education_type === 'комфортная школа'
-      const isPrivate = school.properties.is_private
-
-      const matchesCategories = 
-        (filters.categories.gov && isGov) ||
-        (filters.categories.comfort && isComfort) ||
-        (filters.categories.private && isPrivate)
+      const et = String(p.education_type || '').toLowerCase()
+      const isPrivate = !!p.is_private || /частн/.test(et)
+      const isComfort = /комфорт/.test(et)
+      const isGov = !isPrivate && !isComfort
+      const sel = filters.categories || { gov: true, comfort: true, private: true }
+      const anySelected = !!(sel.gov || sel.comfort || sel.private)
+      const matchesCategories = !anySelected || (sel.gov && isGov) || (sel.comfort && isComfort) || (sel.private && isPrivate)
 
       return matchesDistrict && matchesSearch && matchesCategories
     })
@@ -65,9 +62,9 @@ function MapSchPol({ schoolsData, filters, districtsData }) {
       zoom: 11
     })
 
-    map.current.on('load', () => {
+    map.current.once('load', () => {
       // Добавляем слой районов
-      if (districtsData.length > 0) {
+      if (districtsData.length > 0 && !map.current.getSource('districts')) {
         map.current.addSource('districts', {
           type: 'geojson',
           data: {
@@ -125,34 +122,67 @@ function MapSchPol({ schoolsData, filters, districtsData }) {
           }
         })
       }
+
+      // Добавляем слой школ сразу при загрузке карты
+      if (schoolsData.length > 0) {
+        addSchoolsLayer(schoolsData)
+      }
     })
+
+    // Если стиль перезагружается (например, по сети), повторно добавляем слои
+    const onStyleData = () => {
+      if (!map.current) return
+      if (map.current.isStyleLoaded()) {
+        try {
+          if (!map.current.getSource('districts') && districtsData.length) {
+            map.current.addSource('districts', {
+              type: 'geojson',
+              data: {
+                type: 'FeatureCollection',
+                features: districtsData.map(district => ({
+                  type: 'Feature',
+                  geometry: district.geometry,
+                  properties: { name: district.properties.name_ru, ...district.properties }
+                }))
+              }
+            })
+            map.current.addLayer({ id: 'districts-fill', type: 'fill', source: 'districts', paint: { 'fill-color': '#f3f4f6', 'fill-opacity': 0.3 } })
+            map.current.addLayer({ id: 'districts-border', type: 'line', source: 'districts', paint: { 'line-color': '#6b7280', 'line-width': 1 } })
+            map.current.addLayer({ id: 'districts-labels', type: 'symbol', source: 'districts', layout: { 'text-field': ['get', 'name'], 'text-font': ['Open Sans Regular'], 'text-size': 12, 'text-anchor': 'center', 'text-allow-overlap': false, 'text-ignore-placement': false }, paint: { 'text-color': '#374151', 'text-halo-color': '#ffffff', 'text-halo-width': 1 } })
+          }
+          addSchoolsLayer(filteredSchools.length ? filteredSchools : schoolsData)
+        } catch (e) {
+          console.warn('Re-applying layers failed', e)
+        }
+      }
+    }
+    map.current.on('styledata', onStyleData)
 
     return () => {
       if (map.current) {
+        try {
+          map.current.off('styledata', onStyleData)
+        } catch {}
         map.current.remove()
         map.current = null
       }
     }
-  }, [districtsData])
+  }, [districtsData, schoolsData])
 
-  useEffect(() => {
+  const addSchoolsLayer = (schools) => {
     if (!map.current || !map.current.isStyleLoaded()) return
 
     // Удаляем старый слой школ, если он существует
-    if (map.current.getLayer('schools-circles')) {
-      map.current.removeLayer('schools-circles')
-    }
-    if (map.current.getSource('schools')) {
-      map.current.removeSource('schools')
-    }
+    try { if (map.current.getLayer('schools-circles')) map.current.removeLayer('schools-circles') } catch {}
+    try { if (map.current.getSource('schools')) map.current.removeSource('schools') } catch {}
 
     // Добавляем новый слой школ
-    if (filteredSchools.length > 0) {
+    if (schools.length > 0) {
       map.current.addSource('schools', {
         type: 'geojson',
         data: {
           type: 'FeatureCollection',
-          features: filteredSchools.map(school => ({
+          features: schools.map(school => ({
             type: 'Feature',
             geometry: {
               type: 'Point',
@@ -181,7 +211,7 @@ function MapSchPol({ schoolsData, filters, districtsData }) {
       })
 
       // Добавляем обработчик клика
-      map.current.on('click', 'schools-circles', (e) => {
+      const onClick = (e) => {
         const coordinates = e.features[0].geometry.coordinates.slice()
         const properties = e.features[0].properties
 
@@ -205,17 +235,30 @@ function MapSchPol({ schoolsData, filters, districtsData }) {
 
         map.current.getCanvas().style.cursor = 'pointer'
         popup.addTo(map.current)
-      })
+      }
+      // Во избежание дублирования обработчиков — снимаем и навешиваем заново
+      try { map.current.off('click', 'schools-circles', onClick) } catch {}
+      map.current.on('click', 'schools-circles', onClick)
 
       // Изменяем курсор при наведении
-      map.current.on('mouseenter', 'schools-circles', () => {
+      const onEnter = () => {
         map.current.getCanvas().style.cursor = 'pointer'
-      })
-
-      map.current.on('mouseleave', 'schools-circles', () => {
+      }
+      const onLeave = () => {
         map.current.getCanvas().style.cursor = ''
-      })
+      }
+      try { map.current.off('mouseenter', 'schools-circles', onEnter) } catch {}
+      try { map.current.off('mouseleave', 'schools-circles', onLeave) } catch {}
+      map.current.on('mouseenter', 'schools-circles', onEnter)
+      map.current.on('mouseleave', 'schools-circles', onLeave)
     }
+  }
+
+  useEffect(() => {
+    if (!map.current || !map.current.isStyleLoaded()) return
+
+    // Обновляем слой школ с отфильтрованными данными
+    addSchoolsLayer(filteredSchools)
   }, [filteredSchools])
 
   return (
